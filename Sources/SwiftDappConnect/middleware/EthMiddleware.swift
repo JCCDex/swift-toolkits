@@ -56,11 +56,13 @@ public final class EthMiddleware: EthMiddlewareProtocol {
         return try await self.accounts()
     }
 
-    /// `eth_accounts`：静默返回已授权账户（当前链、非 HD 根），**不弹授权框**（review P1#2）。
+    /// `eth_accounts`：静默返回 EVM 账户（非 HD 根），**不弹授权框**（review P1#2）。
+    /// 与 Android 端口径对齐（C185）：按"EVM 家族"过滤而不是按当前链——SWTC-only 钱包
+    /// 必须返回空数组，否则 dApp 拿到 j… 地址后 EVM 方法（personalSign 等）又拒签。
     public func accounts() async throws -> [String] {
         let accounts = await accountProvider.accounts.firstValue() ?? []
         return accounts
-            .filter { $0.chain == self.currentChain && !$0.isHDRoot }
+            .filter { $0.chain.isEvm && !$0.isHDRoot }
             .map(\.address)
     }
 

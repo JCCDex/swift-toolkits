@@ -40,6 +40,9 @@
         chainId: '0x1',
         chainIdDecimal: 1,
         accounts: [],
+        // SWTC 账户与 EVM 账户分开存（C185，与 Android 端一致）：混用会让 eth_accounts
+        // 返回 j… 地址，而 EVM 方法（personalSign 等）又拒该地址。
+        swtcAccounts: [],
         listeners: {}
     };
 
@@ -286,10 +289,21 @@
                 if (typeof payload.address !== 'string') {
                     return;
                 }
-                const oldAddress = state.accounts[0];
-                state.accounts = [payload.address];
+                // C185：SWTC 写 state.swtcAccounts，EVM 写 state.accounts；EVM 分支只接受
+                // 0x + 40 hex，避免宿主混推把 j… 地址灌进 eth_accounts。
+                const isSwtc = payload.isSwtc === true;
+                if (!isSwtc && !/^0x[0-9a-fA-F]{40}$/.test(payload.address)) {
+                    return;
+                }
+                const slot = isSwtc ? state.swtcAccounts : state.accounts;
+                const oldAddress = slot[0];
+                if (isSwtc) {
+                    state.swtcAccounts = [payload.address];
+                } else {
+                    state.accounts = [payload.address];
+                }
                 if (oldAddress !== payload.address) {
-                    provider.emit(payload.isSwtc ? 'swtcAccountsChanged' : 'accountsChanged', [payload.address]);
+                    provider.emit(isSwtc ? 'swtcAccountsChanged' : 'accountsChanged', [payload.address]);
                 }
                 break;
             }

@@ -32,7 +32,7 @@ private func makeEthMiddleware(
         makeAccount(address: "0xa", chain: .bsc),
         makeAccount(address: "0xb", chain: .bsc, isHD: true, parentId: nil), // HD 根，排除
         makeAccount(address: "0xc", chain: .bsc, isHD: true, parentId: "root"), // HD 子账户，保留
-        makeAccount(address: "0xd", chain: .eth) // 其它链，排除
+        makeAccount(address: "0xd", chain: .eth) // EVM 链，保留（C185：按 EVM 家族过滤）
     ]
     let middleware = makeEthMiddleware(accounts: accounts)
     var receivedOrigin: String?
@@ -42,7 +42,7 @@ private func makeEthMiddleware(
     }
 
     let result = try await middleware.requestAccounts(origin: "https://dapp.com")
-    #expect(result == ["0xa", "0xc"])
+    #expect(result == ["0xa", "0xc", "0xd"])
     #expect(receivedOrigin == "https://dapp.com")
 }
 
@@ -140,16 +140,33 @@ private func makeEthMiddleware(
 
 @Test @MainActor func `eth accounts returns filtered accounts without prompting`() async throws {
     // review P1#2：eth_accounts 静默返回已授权账户，不弹授权框（未设 callback 也应成功）
+    // C185：按"EVM 家族"过滤（与 Android 端口径一致），因此 .eth 的 0xd 也保留。
     let accounts = [
         makeAccount(address: "0xa", chain: .bsc),
         makeAccount(address: "0xb", chain: .bsc, isHD: true, parentId: nil), // HD 根，排除
         makeAccount(address: "0xc", chain: .bsc, isHD: true, parentId: "root"), // HD 子账户，保留
-        makeAccount(address: "0xd", chain: .eth) // 其它链，排除
+        makeAccount(address: "0xd", chain: .eth) // EVM 链，保留
     ]
     let middleware = makeEthMiddleware(accounts: accounts)
     // 未 setRequestAccountsCallback：requestAccounts 会抛 userRejected，但 accounts() 不应
     let silent = try await middleware.accounts()
-    #expect(silent == ["0xa", "0xc"], "静默返回已授权账户（当前链、非 HD 根），不弹框")
+    #expect(silent == ["0xa", "0xc", "0xd"], "静默返回 EVM 账户（非 HD 根），不弹框")
+}
+
+@Test @MainActor func `eth accounts is empty for a SWTC-only wallet`() async throws {
+    // C185：SWTC 地址不是 EVM 账户，eth_accounts / eth_requestAccounts 必须返回空数组，
+    // 否则 dApp 拿到 j… 地址后再调 personalSign 会被拒（Address is not an EVM address）。
+    let accounts = [
+        makeAccount(address: "jwWmuiN6B1KjNJjH6f8cFxeY83UpjSMRWq", chain: .swtc)
+    ]
+    let middleware = makeEthMiddleware(accounts: accounts, currentChain: .swtc)
+    middleware.setRequestAccountsCallback { _ in true }
+
+    let silent = try await middleware.accounts()
+    #expect(silent.isEmpty, "SWTC-only 钱包的 eth_accounts 必须为空")
+
+    let requested = try await middleware.requestAccounts(origin: "https://dapp.com")
+    #expect(requested.isEmpty, "SWTC-only 钱包的 eth_requestAccounts 必须为空")
 }
 
 @Test @MainActor func `eth sign transaction propagates estimate gas error`() async throws {
