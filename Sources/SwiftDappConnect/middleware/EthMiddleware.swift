@@ -15,6 +15,10 @@ public final class EthMiddleware: EthMiddlewareProtocol {
 
     public private(set) var currentChain: ChainType
 
+    /// C186：`eth_chainId` 只属于 EVM 域，因此独立保存，而不是从 `currentChain` 现算。
+    /// 非 EVM 链（如 SWTC）的选择/切换**不得**改动它，否则 dApp 会看到"切到 SWTC 后变成 0x1"。
+    public private(set) var evmChainIdHex: String
+
     public init(
         accountProvider: any AccountProvider,
         secretProvider: any SecretProvider,
@@ -28,6 +32,7 @@ public final class EthMiddleware: EthMiddlewareProtocol {
         self.nodeProvider = nodeProvider
         self.chainProvider = chainProvider
         self.currentChain = initialChain
+        self.evmChainIdHex = Self.chainIdHex(for: initialChain)
         self.signing = signing
     }
 
@@ -40,7 +45,13 @@ public final class EthMiddleware: EthMiddlewareProtocol {
     }
 
     public func setCurrentChain(_ chain: ChainType) {
+        // C186：只切"当前链"；eth_chainId 属于 EVM 域，非 EVM 链切换保持原值。
         self.currentChain = chain
+    }
+
+    /// 链 → `0x` + evmChainId；非 EVM 链（或未配置 EVM id）落到默认值，不伪造其它链的 id。
+    static func chainIdHex(for chain: ChainType) -> String {
+        "0x" + String(chain.evmChainId ?? 1, radix: 16)
     }
 
     // MARK: - RPC
@@ -67,8 +78,7 @@ public final class EthMiddleware: EthMiddlewareProtocol {
     }
 
     public func chainId() -> String {
-        let chainId = self.currentChain.evmChainId ?? 1
-        return "0x" + String(chainId, radix: 16)
+        self.evmChainIdHex
     }
 
     public func blockNumber() async throws -> String {
@@ -226,6 +236,8 @@ public final class EthMiddleware: EthMiddlewareProtocol {
         }
 
         self.currentChain = targetChain
+        // C186：只有 EVM→EVM 的切换才更新 eth_chainId。
+        self.evmChainIdHex = Self.chainIdHex(for: targetChain)
 
         let targetAccounts = await accountsForChain(targetChain)
         guard let firstAccount = targetAccounts.first else {

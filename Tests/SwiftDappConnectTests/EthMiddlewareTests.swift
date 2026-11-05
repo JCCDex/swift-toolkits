@@ -153,6 +153,26 @@ private func makeEthMiddleware(
     #expect(silent == ["0xa", "0xc", "0xd"], "静默返回 EVM 账户（非 HD 根），不弹框")
 }
 
+@Test @MainActor func `eth chainId ignores a non-EVM chain selection`() {
+    // C186：eth_chainId 只属于 EVM 域；把当前链切成 SWTC 不得把它打回 0x1。
+    let middleware = makeEthMiddleware(accounts: [], currentChain: .bsc)
+    #expect(middleware.chainId() == "0x38")
+
+    middleware.setCurrentChain(.swtc)
+
+    #expect(middleware.chainId() == "0x38", "非 EVM 链切换不得改动 eth_chainId")
+}
+
+@Test @MainActor func `eth chainId follows an EVM to EVM switch`() async throws {
+    let provider = FakeChainProvider(supportedChains: [.bsc, .polygon], currentChain: .bsc)
+    let middleware = makeEthMiddleware(accounts: [], chainProvider: provider, currentChain: .bsc)
+    #expect(middleware.chainId() == "0x38")
+
+    try await middleware.switchEthereumChain(chainIdHex: "0x89", origin: "https://dapp.com")
+
+    #expect(middleware.chainId() == "0x89", "EVM→EVM 切换应更新 eth_chainId")
+}
+
 @Test @MainActor func `eth accounts is empty for a SWTC-only wallet`() async throws {
     // C185：SWTC 地址不是 EVM 账户，eth_accounts / eth_requestAccounts 必须返回空数组，
     // 否则 dApp 拿到 j… 地址后再调 personalSign 会被拒（Address is not an EVM address）。
