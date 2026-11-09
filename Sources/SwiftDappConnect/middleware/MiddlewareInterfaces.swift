@@ -69,4 +69,17 @@ public protocol DidSDK {
     func signCredential(privateKey: String, vcJson: String) async throws -> String
     func ipfsPersonalSign(privateKey: String, data: [Int]) async throws -> String
     func ipfsGetPublicKey(privateKey: String) async throws -> String
+
+    // DID bridge 能力（与 did-bridge.js 对齐：publishDid / didResolve / didStat /
+    // generateVC / verifyCredential / generateDidDoc）。
+    //
+    // 约定：私钥由宿主注入（页面只给 address），`publishDid` / `generateVC` 由宿主在调用前
+    // 完成用户确认；`verifyCredentialForDApp` 与既有的 `verifyCredential`（返回结构化结果）
+    // 分开命名，避免重载歧义。
+    func publishDid(privateKey: String, did: String, didDocument: String) async throws -> [String: Any]
+    func resolveDidDocument(_ did: String) async throws -> String?
+    func didStat(_ did: String) async throws -> String
+    func generateVC(privateKey: String, params: [String: Any]) async throws -> String
+    func verifyCredentialForDApp(_ credentialJson: String) async throws -> [String: Any]
+    func generateDidDoc(params: [String: Any]) async throws -> String
 }

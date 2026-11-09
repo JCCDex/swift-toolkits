@@ -29,8 +29,16 @@ public enum DAppMethod: String, Sendable, CaseIterable {
     /// Wallet
     case walletSwitchEthereumChain = "wallet_switchEthereumChain"
 
-    // DID / IPFS
+    /// DID / IPFS
     case didRequestAccountName = "did_requestAccountName"
+    // DID bridge 能力(对应 did-bridge.js 的 publishDid / didResolve / didStat /
+    // generateVC / verifyCredential / generateDidDoc;私钥由宿主注入,publish/generateVC 还要宿主确认)
+    case didPublish = "did_publish"
+    case didResolve = "did_resolve"
+    case didStat = "did_stat"
+    case didGenerateVC = "did_generateVC"
+    case didVerifyCredential = "did_verifyCredential"
+    case didGenerateDidDoc = "did_generateDidDoc"
     case didGetBase58PublicKey = "did_getBase58PublicKey"
     case didIssueCredential = "did_issueCredential"
     case ipfsPersonalSign = "ipfs_personalSign"

@@ -10,18 +10,47 @@ import Testing
 private final class FakeDidSDK: DidSDK {
     var signedPayloads: [String] = []
 
-    func didGenerateBase58PublicKey(privateKey: String) async throws -> (publicKeyBase58: String, type: String) {
+    func didGenerateBase58PublicKey(privateKey _: String) async throws -> (publicKeyBase58: String, type: String) {
         ("pk", "type")
     }
 
-    func signCredential(privateKey: String, vcJson: String) async throws -> String {
-        signedPayloads.append(vcJson)
+    func signCredential(privateKey _: String, vcJson: String) async throws -> String {
+        self.signedPayloads.append(vcJson)
         return #"{"id":"did:swtc:owner#vc-1"}"#
     }
 
-    func ipfsPersonalSign(privateKey: String, data: [Int]) async throws -> String { "sig" }
+    func ipfsPersonalSign(privateKey _: String, data _: [Int]) async throws -> String {
+        "sig"
+    }
 
-    func ipfsGetPublicKey(privateKey: String) async throws -> String { "pk" }
+    func ipfsGetPublicKey(privateKey _: String) async throws -> String {
+        "pk"
+    }
+
+    /// DID bridge 能力（本用例不涉及，给最小桩）
+    func publishDid(privateKey _: String, did _: String, didDocument _: String) async throws -> [String: Any] {
+        ["code": "0", "message": "success"]
+    }
+
+    func resolveDidDocument(_: String) async throws -> String? {
+        nil
+    }
+
+    func didStat(_: String) async throws -> String {
+        "{}"
+    }
+
+    func generateVC(privateKey _: String, params _: [String: Any]) async throws -> String {
+        "{}"
+    }
+
+    func verifyCredentialForDApp(_: String) async throws -> [String: Any] {
+        ["verified": false]
+    }
+
+    func generateDidDoc(params _: [String: Any]) async throws -> String {
+        "{}"
+    }
 }
 
 @MainActor
@@ -112,4 +141,66 @@ private func errorPayload(_ payload: [String: Any]) -> (code: Int?, message: Str
     #expect(errorPayload(payload).code == -1, "取不到私钥时按错误返回")
     #expect(calls == 0, "顺序必须是先取钥、后确认(与 Kotlin 对齐):取钥失败时不应打扰用户")
     #expect(did.signedPayloads.isEmpty)
+}
+
+// MARK: - 新增 6 个 DID bridge 能力:publish / generateVC 必须经宿主确认(fail-closed)
+
+private func publishRequest() -> DAppRequest {
+    DAppRequest(
+        name: "did_publish",
+        network: "swtc",
+        id: "2",
+        nonce: "nonce-2",
+        params: [[
+            "address": "0xabc",
+            "did": "did:swtc:owner",
+            "didDocument": ["id": "did:swtc:owner"]
+        ]]
+    )
+}
+
+@MainActor @Test func `did_publish is rejected without a host confirmation callback`() async {
+    let interface = makeInterface(didSDK: FakeDidSDK(), privateKey: "00aa", confirm: nil)
+    let payload = await interface.route(publishRequest(), origin: "https://a.example")
+    let (_, message) = errorPayload(payload)
+    #expect(message?.contains("requires host confirmation") == true)
+}
+
+@MainActor @Test func `did_publish is rejected when the host declines`() async {
+    let interface = makeInterface(didSDK: FakeDidSDK(), privateKey: "00aa", confirm: { _ in false })
+    let payload = await interface.route(publishRequest(), origin: "https://a.example")
+    let (code, _) = errorPayload(payload)
+    #expect(code == 4001)
+}
+
+@MainActor @Test func `did_generateVC is rejected without a host confirmation callback`() async {
+    let request = DAppRequest(
+        name: "did_generateVC",
+        network: "swtc",
+        id: "3",
+        nonce: "nonce-3",
+        params: [[
+            "address": "0xabc",
+            "types": ["VerifiableCredential"],
+            "subject": ["id": "did:swtc:owner"]
+        ]]
+    )
+    let interface = makeInterface(didSDK: FakeDidSDK(), privateKey: "00aa", confirm: nil)
+    let payload = await interface.route(request, origin: "https://a.example")
+    let (_, message) = errorPayload(payload)
+    #expect(message?.contains("requires host confirmation") == true)
+}
+
+@MainActor @Test func `did_resolve and did_generateDidDoc do not need a private key`() async {
+    let interface = makeInterface(didSDK: FakeDidSDK(), privateKey: nil, confirm: nil)
+    let resolve = await interface.route(
+        DAppRequest(name: "did_resolve", network: "swtc", id: "4", nonce: "n4", params: ["did:swtc:owner"]),
+        origin: "https://a.example"
+    )
+    #expect(errorPayload(resolve).message == nil, "did_resolve 不该需要私钥")
+    let doc = await interface.route(
+        DAppRequest(name: "did_generateDidDoc", network: "swtc", id: "5", nonce: "n5", params: [["did": "did:swtc:owner"]]),
+        origin: "https://a.example"
+    )
+    #expect(errorPayload(doc).message == nil, "did_generateDidDoc 不该需要私钥")
 }

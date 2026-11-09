@@ -14,6 +14,19 @@ import Testing
     #expect(DAppMethod.fromValue("web3_clientVersion") == .web3ClientVersion)
 }
 
+/// 6 个 DID bridge 能力(与 `did-bridge.js` 的 publishDid / didResolve / didStat /
+/// generateVC / verifyCredential / generateDidDoc 一一对应)。
+@Test func `dapp method parses the six did bridge names`() {
+    #expect(DAppMethod.fromValue("did_publish") == .didPublish)
+    #expect(DAppMethod.fromValue("did_resolve") == .didResolve)
+    #expect(DAppMethod.fromValue("did_stat") == .didStat)
+    #expect(DAppMethod.fromValue("did_generateVC") == .didGenerateVC)
+    #expect(DAppMethod.fromValue("did_verifyCredential") == .didVerifyCredential)
+    #expect(DAppMethod.fromValue("did_generateDidDoc") == .didGenerateDidDoc)
+    #expect(DAppMethod.fromValue("did_publishNothing") == .unknown)
+    #expect(DAppMethod.fromValue("publishDid") == .unknown)
+}
+
 @Test func `dapp method unknown falls back to unknown`() {
     #expect(DAppMethod.fromValue("no_such_method") == .unknown)
 }

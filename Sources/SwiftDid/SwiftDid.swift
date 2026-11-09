@@ -290,6 +290,49 @@ public final class SwiftDid: DidSDK {
         try await self.bridge.call(method: "ipfsPersonalSign", params: ["privateKey": privateKey, "data": data])
     }
 
+    // MARK: - DID bridge 能力（did_publish / did_resolve / did_stat / did_generateVC /
+
+    //         did_verifyCredential / did_generateDidDoc）
+
+    /// 发布 DID 文档。私钥由宿主注入；用户确认由 `WebAppInterface` 在调用前完成。
+    public func publishDid(privateKey: String, did: String, didDocument: String) async throws -> [String: Any] {
+        let raw = try await bridge.call(
+            method: "publishDid",
+            params: ["did": did, "privateKey": privateKey, "didDocument": didDocument]
+        )
+        return Json.parseObject(Data(raw.utf8)) ?? ["code": "0", "message": "success"]
+    }
+
+    /// 解析 DID 文档：不落库；文档不存在（bridge 的 noLink）返回 nil。
+    public func resolveDidDocument(_ did: String) async throws -> String? {
+        let raw = try await bridge.call(method: "didResolve", params: ["did": did])
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed == "null" ? nil : trimmed
+    }
+
+    /// 读 DID 统计。
+    public func didStat(_ did: String) async throws -> String {
+        try await self.bridge.call(method: "didStat", params: ["did": did])
+    }
+
+    /// 生成 VC。私钥由宿主注入；用户确认由 `WebAppInterface` 在调用前完成。
+    public func generateVC(privateKey: String, params: [String: Any]) async throws -> String {
+        var merged = params
+        merged["privateKey"] = privateKey
+        return try await self.bridge.call(method: "generateVC", params: merged)
+    }
+
+    /// 验证凭证（只读）。与既有 `verifyCredential`（返回 CredentialVerificationResult）区分命名。
+    public func verifyCredentialForDApp(_ credentialJson: String) async throws -> [String: Any] {
+        let raw = try await bridge.call(method: "verifyCredential", params: ["credential": credentialJson])
+        return Json.parseObject(Data(raw.utf8)) ?? ["verified": false]
+    }
+
+    /// 生成 DID 文档（纯拼装，不需要私钥）。
+    public func generateDidDoc(params: [String: Any]) async throws -> String {
+        try await self.bridge.call(method: "generateDidDoc", params: params)
+    }
+
     // MARK: - 写操作（发布链，见 Did-Swift 01 §3.4）
 
     public func uploadInitialDidDoc(privateKey: String, did: String, nickname: String = "") async -> Bool {

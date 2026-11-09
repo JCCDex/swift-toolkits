@@ -250,7 +250,9 @@ public final class WebAppInterface: NSObject, WKScriptMessageHandler {
         case .walletSwitchEthereumChain:
             await self.routeWallet(request, origin: origin)
         case .didRequestAccountName, .didGetBase58PublicKey, .didIssueCredential,
-             .ipfsPersonalSign, .ipfsGetPublicKey:
+             .ipfsPersonalSign, .ipfsGetPublicKey,
+             .didPublish, .didResolve, .didStat, .didGenerateVC, .didVerifyCredential,
+             .didGenerateDidDoc:
             await self.routeDidNft(request, origin: origin)
         case .web3ClientVersion:
             self.success(request.nonce ?? request.id, .string("CCDAO/v1.0.0"))
@@ -394,6 +396,39 @@ public final class WebAppInterface: NSObject, WKScriptMessageHandler {
         case .ipfsGetPublicKey:
             let address = self.paramsString(request.params, index: 0) ?? ""
             return await self.handleIpfsGetPublicKey(nonce: nonce, origin: origin, address: address)
+        // ── DID bridge 能力(私钥由宿主注入;publish / generateVC 还要宿主确认)──
+        case .didPublish:
+            guard let payload = self.paramsObject(request.params, index: 0) else {
+                return self.missingParams(nonce, "Invalid did_publish parameters")
+            }
+            return await self.handleDidPublish(nonce: nonce, origin: origin, payload: payload)
+        case .didResolve:
+            guard let did = self.paramsString(request.params, index: 0) else {
+                return self.missingParams(nonce, "Invalid did_resolve parameters")
+            }
+            return await self.handleDidResolve(nonce: nonce, did: did)
+        case .didStat:
+            guard let did = self.paramsString(request.params, index: 0) else {
+                return self.missingParams(nonce, "Invalid did_stat parameters")
+            }
+            return await self.handleDidStat(nonce: nonce, did: did)
+        case .didGenerateVC:
+            guard let payload = self.paramsObject(request.params, index: 0) else {
+                return self.missingParams(nonce, "Invalid did_generateVC parameters")
+            }
+            return await self.handleDidGenerateVC(nonce: nonce, origin: origin, payload: payload)
+        case .didVerifyCredential:
+            let credential = self.paramsString(request.params, index: 0)
+                ?? self.paramsObject(request.params, index: 0)?.jsonString
+            guard let credential else {
+                return self.missingParams(nonce, "Invalid did_verifyCredential parameters")
+            }
+            return await self.handleDidVerifyCredential(nonce: nonce, credentialJson: credential)
+        case .didGenerateDidDoc:
+            guard let payload = self.paramsObject(request.params, index: 0) else {
+                return self.missingParams(nonce, "Invalid did_generateDidDoc parameters")
+            }
+            return await self.handleDidGenerateDidDoc(nonce: nonce, payload: payload)
         default:
             return self.error(nonce, "Method not supported")
         }
@@ -608,6 +643,129 @@ public final class WebAppInterface: NSObject, WKScriptMessageHandler {
                 return self.success(nonce, .object(object))
             }
             return self.success(nonce, .string(signedVc))
+        } catch {
+            return self.failure(nonce, error)
+        }
+    }
+
+    // MARK: - DID bridge handlers(did_publish / did_resolve / did_stat / did_generateVC /
+
+    //         did_verifyCredential / did_generateDidDoc)
+
+    /// DID 文档既可能是字符串也可能是对象，统一成字符串传给宿主。
+    private func didDocumentString(_ value: Any) -> String? {
+        if let text = value as? String {
+            return text
+        }
+        if let object = value as? [String: Any] {
+            return object.jsonString
+        }
+        return nil
+    }
+
+    /// dApp 发布 DID 文档：私钥由宿主按 address 取（页面不能传 privateKey），且必须经宿主确认。
+    private func handleDidPublish(nonce: String, origin: String, payload: [String: Any]) async -> [String: Any] {
+        do {
+            let didSDK = try requireDidSDK()
+            guard let address = payload["address"] as? String, !address.isEmpty else {
+                throw DAppConnectError.internalError("Missing address")
+            }
+            guard let did = payload["did"] as? String, !did.isEmpty else {
+                throw DAppConnectError.internalError("Missing did")
+            }
+            guard let rawDocument = payload["didDocument"], let didDocument = didDocumentString(rawDocument) else {
+                throw DAppConnectError.internalError("Missing didDocument")
+            }
+            // 顺序与 Kotlin 对齐：先取钥（触发宿主认证），再做用户确认，未确认不进签名。
+            let privateKey = try await privateKeyOrFail(address: address, origin: origin)
+            guard let confirm = self.didCredentialConfirm else {
+                throw DAppConnectError.internalError("DID publishing requires host confirmation")
+            }
+            guard await confirm(["did": did, "didDocument": didDocument].jsonString) else {
+                throw DAppConnectError.userRejected("DID publishing was rejected")
+            }
+            let result = try await didSDK.publishDid(privateKey: privateKey, did: did, didDocument: didDocument)
+            self.didDocumentMutationListener?()
+            return self.success(nonce, .object(result))
+        } catch {
+            return self.failure(nonce, error)
+        }
+    }
+
+    /// dApp 解析 DID 文档（不落库；文档不存在时返回 null）。
+    private func handleDidResolve(nonce: String, did: String) async -> [String: Any] {
+        do {
+            let didSDK = try requireDidSDK()
+            guard let document = try await didSDK.resolveDidDocument(did) else {
+                return self.success(nonce, .null)
+            }
+            if let object = Json.parseObject(Data(document.utf8)) {
+                return self.success(nonce, .object(object))
+            }
+            return self.success(nonce, .string(document))
+        } catch {
+            return self.failure(nonce, error)
+        }
+    }
+
+    /// dApp 读 DID 统计。
+    private func handleDidStat(nonce: String, did: String) async -> [String: Any] {
+        do {
+            let didSDK = try requireDidSDK()
+            let raw = try await didSDK.didStat(did)
+            if let object = Json.parseObject(Data(raw.utf8)) {
+                return self.success(nonce, .object(object))
+            }
+            return self.success(nonce, .string(raw))
+        } catch {
+            return self.failure(nonce, error)
+        }
+    }
+
+    /// dApp 生成 VC：私钥由宿主注入，且必须经宿主确认。
+    private func handleDidGenerateVC(nonce: String, origin: String, payload: [String: Any]) async -> [String: Any] {
+        do {
+            let didSDK = try requireDidSDK()
+            guard let address = payload["address"] as? String, !address.isEmpty else {
+                throw DAppConnectError.internalError("Missing address")
+            }
+            let privateKey = try await privateKeyOrFail(address: address, origin: origin)
+            guard let confirm = self.didCredentialConfirm else {
+                throw DAppConnectError.internalError("VC generation requires host confirmation")
+            }
+            guard await confirm(payload.jsonString) else {
+                throw DAppConnectError.userRejected("VC generation was rejected")
+            }
+            let vcJson = try await didSDK.generateVC(privateKey: privateKey, params: payload)
+            if let object = Json.parseObject(Data(vcJson.utf8)) {
+                return self.success(nonce, .object(object))
+            }
+            return self.success(nonce, .string(vcJson))
+        } catch {
+            return self.failure(nonce, error)
+        }
+    }
+
+    /// dApp 验证凭证（只读，不需要私钥）。
+    private func handleDidVerifyCredential(nonce: String, credentialJson: String) async -> [String: Any] {
+        do {
+            let didSDK = try requireDidSDK()
+            let result = try await didSDK.verifyCredentialForDApp(credentialJson)
+            return self.success(nonce, .object(result))
+        } catch {
+            return self.failure(nonce, error)
+        }
+    }
+
+    /// dApp 生成 DID 文档（纯拼装，不需要私钥）。
+    private func handleDidGenerateDidDoc(nonce: String, payload: [String: Any]) async -> [String: Any] {
+        do {
+            let didSDK = try requireDidSDK()
+            let docJson = try await didSDK.generateDidDoc(params: payload)
+            if let object = Json.parseObject(Data(docJson.utf8)) {
+                return self.success(nonce, .object(object))
+            }
+            return self.success(nonce, .string(docJson))
         } catch {
             return self.failure(nonce, error)
         }
