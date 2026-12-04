@@ -92,6 +92,15 @@ struct ShareImagePayloadTests {
         #expect(try ShareImagePayload.decode("DATA:IMAGE/PNG;BASE64," + pngBytes.base64EncodedString()) == pngBytes)
     }
 
+    @Test func `accepts unpadded base64 and rejects non-ascii whitespace`() throws {
+        let unpaddedBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01])
+        let b64 = unpaddedBytes.base64EncodedString().replacingOccurrences(of: "=", with: "")
+        #expect(try ShareImagePayload.decode(b64) == unpaddedBytes)
+        #expect(throws: DAppConnectError.self) {
+            try ShareImagePayload.decode(pngBytes.base64EncodedString() + "\u{00A0}")
+        }
+    }
+
     @Test func `rejects foreign data urls and stray characters`() {
         let b64 = pngBytes.base64EncodedString()
         for raw in [
@@ -200,15 +209,16 @@ struct ShareImagePayloadTests {
     @Test func `blank title is dropped and long title is cut`() async {
         let provider = RecordingShareProvider()
         let interface = makeInterface(provider: provider)
-        for title in ["   ", String(repeating: "😀", count: 80)] {
+        for title in ["   ", String(repeating: "😀", count: 80), String(repeating: "e\u{0301}", count: 64)] {
             _ = await interface.route(
                 request("ccdao_shareImage", params: [["channel": "qq", "image": pngBytes.base64EncodedString(), "title": title]]),
                 origin: "https://dapp.com"
             )
         }
-        #expect(provider.shared.count == 2)
+        #expect(provider.shared.count == 3)
         #expect(provider.shared[0].title == nil)
         #expect(provider.shared[1].title == String(repeating: "😀", count: 64))
+        #expect((provider.shared[2].title?.unicodeScalars.count ?? 0) <= 64)
     }
 
     @Test func `invalid params return minus 32602`() async {
@@ -247,5 +257,10 @@ struct ShareImagePayloadTests {
         #expect(errorCode(await interface.route(request("ccdao_shareImage", params: params), origin: "https://dapp.com")) == 32013)
         provider.failure = .userRejected("cancelled")
         #expect(errorCode(await interface.route(request("ccdao_shareImage", params: params), origin: "https://dapp.com")) == 4001)
+    }
+
+    @Test func `oversized postMessage byte count is rejected`() {
+        #expect(WebAppInterface.isAcceptablePostMessageByteCount(WebAppInterface.maxPostMessageBytes))
+        #expect(!WebAppInterface.isAcceptablePostMessageByteCount(WebAppInterface.maxPostMessageBytes + 1))
     }
 }

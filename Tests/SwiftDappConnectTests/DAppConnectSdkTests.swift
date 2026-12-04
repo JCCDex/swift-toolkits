@@ -78,6 +78,8 @@ import Testing
     #expect(js.contains("writable: false"))
     // 不再有可写的全局状态对象（注释里提到名字不算）
     #expect(!js.contains("_ccdaoProviderState ="))
+    // 分享 / 保存 / 签名等交互式桥请求前端超时 120s，iOS 兜底超时不能低于 120s
+    #expect(!js.contains("REQUEST_TIMEOUT_MS = 60000"))
 }
 
 @Test func `adapter script wires _tw_ to message handlers`() {

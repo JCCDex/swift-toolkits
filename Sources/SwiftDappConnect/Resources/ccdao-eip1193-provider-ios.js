@@ -8,7 +8,7 @@
  *
  * 对 Kotlin 的显式改进：
  * - 请求队列条目存 { callback, timer }，settleRequest 时 clearTimeout，防止 timer 泄漏
- * - 每个请求 60s 超时兜底：native 崩溃/无法回传时 Promise 不永久挂起
+ * - 每个请求 125s 超时兜底（大于分享/签名 120s 业务超时）：native 崩溃/无法回传时 Promise 不永久挂起
  * - _tw_ 不可用时统一回 { error: { code: -1, message: 'Bridge not available' } }
  *
  * 安全加固（M1/M2，相对 Kotlin 的显式偏离）：
@@ -49,7 +49,7 @@
     // 请求队列留在 IIFE 闭包内：不再挂 window，避免页面脚本伪造/劫持回调。
     const requestQueue = {};
     let requestId = 0;
-    const REQUEST_TIMEOUT_MS = 60000;
+    const REQUEST_TIMEOUT_MS = 125000;
 
     function settleRequest(nonce, response) {
         const entry = requestQueue[nonce];
@@ -99,7 +99,7 @@
         const nonce = randomUUID();
         params = normalizeBinaryParams(method, params);
 
-        // 先登记请求 + 60s 超时兜底（settleRequest 会 clearTimeout）
+        // 先登记请求 + 125s 超时兜底（settleRequest 会 clearTimeout）
         requestQueue[nonce] = {
             callback: callback,
             timer: setTimeout(function () {

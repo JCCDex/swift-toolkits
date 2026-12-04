@@ -53,10 +53,21 @@ public enum ShareImagePayload {
         guard raw.utf8.count <= maxBase64Chars + maxDataUrlHeaderChars else {
             throw DAppConnectError.invalidParams("Image too large")
         }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let asciiTrimSet: (UnicodeScalar) -> Bool = {
+            $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r"
+        }
+        var scalars = Substring.UnicodeScalarView(raw.unicodeScalars)
+        while let first = scalars.first, asciiTrimSet(first) {
+            scalars.removeFirst()
+        }
+        while let last = scalars.last, asciiTrimSet(last) {
+            scalars.removeLast()
+        }
+        let trimmed = String(scalars)
+        let headerPrefix = trimmed.prefix(maxDataUrlHeaderChars).lowercased()
         let base64: Substring
-        if trimmed.lowercased().hasPrefix("data:") {
-            guard let header = dataUrlHeaders.first(where: { trimmed.lowercased().hasPrefix($0) }) else {
+        if headerPrefix.hasPrefix("data:") {
+            guard let header = dataUrlHeaders.first(where: { headerPrefix.hasPrefix($0) }) else {
                 throw DAppConnectError.invalidParams("Unsupported data URL")
             }
             base64 = trimmed.dropFirst(header.count)
@@ -69,7 +80,19 @@ public enum ShareImagePayload {
         guard base64.utf8.count <= maxBase64Chars else {
             throw DAppConnectError.invalidParams("Image too large")
         }
-        let compact = String(base64.filter { !$0.isWhitespace })
+        var compact = String(String.UnicodeScalarView(base64.unicodeScalars.filter { !asciiTrimSet($0) }))
+        switch compact.count % 4 {
+        case 0:
+            break
+        case 1:
+            throw DAppConnectError.invalidParams("Image is not valid base64")
+        case 2:
+            compact.append("==")
+        case 3:
+            compact.append("=")
+        default:
+            break
+        }
         guard let data = Data(base64Encoded: compact) else {
             throw DAppConnectError.invalidParams("Image is not valid base64")
         }

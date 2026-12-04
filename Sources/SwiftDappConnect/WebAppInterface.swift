@@ -8,6 +8,7 @@ import WebKit
 public final class WebAppInterface: NSObject, WKScriptMessageHandler {
     public static let handlerName = "_tw_"
     private static let maxShareTitleChars = 64
+    static let maxPostMessageBytes = 12 * 1024 * 1024
     /// P1#13：非 DAppConnectError 的内部错误记日志（只打 domain#code，不落 payload）。
     private static let logger = Logger(subsystem: "com.jccdex.toolkits.swiftdappconnect", category: "WebAppInterface")
 
@@ -120,16 +121,15 @@ public final class WebAppInterface: NSObject, WKScriptMessageHandler {
         let host = message.frameInfo.securityOrigin.host
         let port = message.frameInfo.securityOrigin.port
 
+        guard isMainFrame, let bodyText, Self.isAcceptablePostMessageByteCount(bodyText.utf8.count) else {
+            return
+        }
+
         // JSON 解析移出主线程（大 NFT/DID payload 的 JSONSerialization 会卡 UI，见 review E-1）：
         // 主线程 Task 等待 detached 解析结果，再继续授权/路由（self 为 @MainActor）。
         Task { @MainActor [weak self] in
             let parsed = await Task.detached(priority: .userInitiated) { () -> ParsedMessage in
-                let obj: [String: Any]? = if let bodyText {
-                    Json.parseObject(Data(bodyText.utf8))
-                } else {
-                    nil
-                }
-                return ParsedMessage(obj: obj)
+                ParsedMessage(obj: Json.parseObject(Data(bodyText.utf8)))
             }.value
             self?.handleMessage(
                 obj: parsed.obj,
@@ -139,6 +139,10 @@ public final class WebAppInterface: NSObject, WKScriptMessageHandler {
                 port: port
             )
         }
+    }
+
+    static func isAcceptablePostMessageByteCount(_ byteCount: Int) -> Bool {
+        byteCount <= maxPostMessageBytes
     }
 
     /// 消息处理（主线程）：nonce 提取 → origin 授权 → 路由 → 回传。
@@ -461,10 +465,13 @@ public final class WebAppInterface: NSObject, WKScriptMessageHandler {
                 }
                 channel = parsed
             }
-            let image = try ShareImagePayload.decode(params["image"] as? String ?? "")
+            let rawImage = params["image"] as? String ?? ""
+            let image = try await Task.detached(priority: .userInitiated) {
+                try ShareImagePayload.decode(rawImage)
+            }.value
             let title = (params["title"] as? String)
                 .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
-                .map { String($0.prefix(Self.maxShareTitleChars)) }
+                .map { String(String.UnicodeScalarView($0.unicodeScalars.prefix(Self.maxShareTitleChars))) }
             let provider = try requireShareProvider()
             if let channel {
                 try await provider.shareImage(channel: channel, image: image, title: title, origin: origin)
