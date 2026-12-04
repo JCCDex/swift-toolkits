@@ -7,6 +7,7 @@ import WebKit
 @MainActor
 public final class WebAppInterface: NSObject, WKScriptMessageHandler {
     public static let handlerName = "_tw_"
+    private static let maxShareTitleChars = 64
     /// P1#13：非 DAppConnectError 的内部错误记日志（只打 domain#code，不落 payload）。
     private static let logger = Logger(subsystem: "com.jccdex.toolkits.swiftdappconnect", category: "WebAppInterface")
 
@@ -18,6 +19,8 @@ public final class WebAppInterface: NSObject, WKScriptMessageHandler {
     private let didSDK: (any DidSDK)?
     private let didCredentialConfirm: DidCredentialConfirmCallback?
     private let didDocumentMutationListener: DidDocumentMutationListener?
+    private let shareProvider: (any ShareProvider)?
+    private var shareInFlight = false
 
     weak var webView: WKWebView?
     private var chainProvider: (any ChainProvider)?
@@ -36,7 +39,8 @@ public final class WebAppInterface: NSObject, WKScriptMessageHandler {
         nftProvider: (any NftProvider)? = nil,
         didSDK: (any DidSDK)? = nil,
         didCredentialConfirm: DidCredentialConfirmCallback? = nil,
-        didDocumentMutationListener: DidDocumentMutationListener? = nil
+        didDocumentMutationListener: DidDocumentMutationListener? = nil,
+        shareProvider: (any ShareProvider)? = nil
     ) {
         self.ethMiddleware = ethMiddleware
         self.swtcMiddleware = swtcMiddleware
@@ -46,6 +50,7 @@ public final class WebAppInterface: NSObject, WKScriptMessageHandler {
         self.didSDK = didSDK
         self.didCredentialConfirm = didCredentialConfirm
         self.didDocumentMutationListener = didDocumentMutationListener
+        self.shareProvider = shareProvider
         self.responseToken = Self.makeResponseToken()
         super.init()
     }
@@ -254,6 +259,8 @@ public final class WebAppInterface: NSObject, WKScriptMessageHandler {
              .didPublish, .didResolve, .didStat, .didGenerateVC, .didVerifyCredential,
              .didGenerateDidDoc:
             await self.routeDidNft(request, origin: origin)
+        case .ccdaoShareImage, .ccdaoSaveImage:
+            await self.routeShare(request, origin: origin)
         case .web3ClientVersion:
             self.success(request.nonce ?? request.id, .string("CCDAO/v1.0.0"))
         case .unknown:
@@ -432,6 +439,49 @@ public final class WebAppInterface: NSObject, WKScriptMessageHandler {
         default:
             return self.error(nonce, "Method not supported")
         }
+    }
+
+    /// 图片分享 / 保存域:ccdao_shareImage / ccdao_saveImage。
+    private func routeShare(_ request: DAppRequest, origin: String) async -> [String: Any] {
+        let nonce = request.nonce ?? request.id
+        guard let params = paramsObject(request.params, index: 0) else {
+            return self.missingParams(nonce, "Invalid \(request.name) parameters")
+        }
+        guard !shareInFlight else {
+            return self.failure(nonce, DAppConnectError.shareFailed("Another share or save is in progress"))
+        }
+        shareInFlight = true
+        defer { shareInFlight = false }
+        do {
+            let isShare = DAppMethod.fromValue(request.name) == .ccdaoShareImage
+            var channel: ShareChannel?
+            if isShare {
+                guard let parsed = ShareChannel(rawValue: params["channel"] as? String ?? "") else {
+                    throw DAppConnectError.invalidParams("Unsupported share channel")
+                }
+                channel = parsed
+            }
+            let image = try ShareImagePayload.decode(params["image"] as? String ?? "")
+            let title = (params["title"] as? String)
+                .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+                .map { String($0.prefix(Self.maxShareTitleChars)) }
+            let provider = try requireShareProvider()
+            if let channel {
+                try await provider.shareImage(channel: channel, image: image, title: title, origin: origin)
+            } else {
+                try await provider.saveImage(image, origin: origin)
+            }
+            return self.success(nonce, .object(["ok": true]))
+        } catch {
+            return self.failure(nonce, error)
+        }
+    }
+
+    private func requireShareProvider() throws -> any ShareProvider {
+        guard let shareProvider else {
+            throw DAppConnectError.shareNotConfigured("Image sharing is not configured on this host")
+        }
+        return shareProvider
     }
 
     // MARK: - SWTC handlers

@@ -50,6 +50,8 @@ public struct DappWebViewHostConfiguration {
     /// H-DID1:`did_issueCredential` 的宿主确认回调(展示确认 UI 后返回是否放行)。
     /// 未设置 → SDK **fail-closed 拒绝签发**(与 Kotlin `DappWebViewHost.didCredentialConfirm` 一致)。
     public var didCredentialConfirm: DidCredentialConfirmCallback?
+    /// `ccdao_shareImage` / `ccdao_saveImage` 的宿主能力;未设置 → 桥方法回 `NOT_CONFIGURED`(32010)。
+    public var shareProvider: (any ShareProvider)?
     public var preProviderScripts: [String]
     public var postProviderScripts: [String]
     public var isInternalPreviewURL: (String?) -> Bool
@@ -71,7 +73,8 @@ public struct DappWebViewHostConfiguration {
         isInternalPreviewURL: @escaping (String?) -> Bool = { _ in false },
         onPageStarted: ((String) -> Void)? = nil,
         onPageFinished: ((String) -> Void)? = nil,
-        allowsBackForwardNavigationGestures: Bool = true
+        allowsBackForwardNavigationGestures: Bool = true,
+        shareProvider: (any ShareProvider)? = nil
     ) {
         self.ethMiddleware = ethMiddleware
         self.swtcMiddleware = swtcMiddleware
@@ -87,6 +90,7 @@ public struct DappWebViewHostConfiguration {
         self.onPageStarted = onPageStarted
         self.onPageFinished = onPageFinished
         self.allowsBackForwardNavigationGestures = allowsBackForwardNavigationGestures
+        self.shareProvider = shareProvider
     }
 }
 
@@ -191,7 +195,8 @@ public final class DappWebViewHost: NSObject {
             nftProvider: self.configuration.nftProvider,
             didSDK: self.configuration.didSDK,
             didCredentialConfirm: self.configuration.didCredentialConfirm,
-            didDocumentMutationListener: nil
+            didDocumentMutationListener: nil,
+            shareProvider: self.configuration.shareProvider
         )
         self.webAppInterface = interface
         // provider 脚本(带 responseToken 鉴权)作为 documentStart 用户脚本,每次导航自动注入。
