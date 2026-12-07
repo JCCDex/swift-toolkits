@@ -9,6 +9,9 @@ public final class WebAppInterface: NSObject, WKScriptMessageHandler {
     public static let handlerName = "_tw_"
     private static let maxShareTitleChars = 64
     static let maxPostMessageBytes = 12 * 1024 * 1024
+
+    /// Host share/save call budget (DApp 120s + provider 125s). Overridable in unit tests.
+    static var shareProviderTimeoutNs: UInt64 = 125_000_000_000
     /// P1#13：非 DAppConnectError 的内部错误记日志（只打 domain#code，不落 payload）。
     private static let logger = Logger(subsystem: "com.jccdex.toolkits.swiftdappconnect", category: "WebAppInterface")
 
@@ -121,9 +124,16 @@ public final class WebAppInterface: NSObject, WKScriptMessageHandler {
         let host = message.frameInfo.securityOrigin.host
         let port = message.frameInfo.securityOrigin.port
 
-        guard isMainFrame, let bodyText, Self.isAcceptablePostMessageByteCount(bodyText.utf8.count) else {
+        guard let bodyText else { return }
+        // Oversized envelope: do not full-parse. Best-effort peel network/nonce so the
+        // DApp fails fast instead of hanging until request timeout (C-03 / Kotlin parity).
+        guard Self.isAcceptablePostMessageByteCount(bodyText.utf8.count) else {
+            if isMainFrame, let payload = Self.rejectOversizedPostMessage(bodyText) {
+                self.deliver(payload)
+            }
             return
         }
+        guard isMainFrame else { return }
 
         // JSON 解析移出主线程（大 NFT/DID payload 的 JSONSerialization 会卡 UI，见 review E-1）：
         // 主线程 Task 等待 detached 解析结果，再继续授权/路由（self 为 @MainActor）。
@@ -143,6 +153,16 @@ public final class WebAppInterface: NSObject, WKScriptMessageHandler {
 
     static func isAcceptablePostMessageByteCount(_ byteCount: Int) -> Bool {
         byteCount <= maxPostMessageBytes
+    }
+
+    /// Best-effort `-32600` payload when the postMessage body exceeds ``maxPostMessageBytes``.
+    static func rejectOversizedPostMessage(_ bodyText: String) -> [String: Any]? {
+        guard let ids = PostMessagePeek.peekIds(bodyText) else { return nil }
+        return NativeResponseChannel.errorPayload(
+            nonce: ids.nonce,
+            code: -32600,
+            message: "Request payload too large"
+        )
     }
 
     /// 消息处理（主线程）：nonce 提取 → origin 授权 → 路由 → 回传。
@@ -469,18 +489,78 @@ public final class WebAppInterface: NSObject, WKScriptMessageHandler {
             let image = try await Task.detached(priority: .userInitiated) {
                 try ShareImagePayload.decode(rawImage)
             }.value
-            let title = (params["title"] as? String)
-                .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
-                .map { String(String.UnicodeScalarView($0.unicodeScalars.prefix(Self.maxShareTitleChars))) }
+            let title = try Self.readShareTitle(params)
             let provider = try requireShareProvider()
-            if let channel {
-                try await provider.shareImage(channel: channel, image: image, title: title, origin: origin)
-            } else {
-                try await provider.saveImage(image, origin: origin)
+            let shareChannel = channel
+            do {
+                try await self.runShareProvider(timeoutNs: Self.shareProviderTimeoutNs) {
+                    if let shareChannel {
+                        try await provider.shareImage(
+                            channel: shareChannel,
+                            image: image,
+                            title: title,
+                            origin: origin
+                        )
+                    } else {
+                        try await provider.saveImage(image, origin: origin)
+                    }
+                }
+            } catch is ShareProviderTimeoutError {
+                throw DAppConnectError.shareFailed("Share or save timed out")
             }
             return self.success(nonce, .object(["ok": true]))
         } catch {
             return self.failure(nonce, error)
+        }
+    }
+
+    /// Optional `title`: absent/NSNull → nil; must be a JSON string when present (Kotlin parity).
+    static func readShareTitle(_ params: [String: Any]) throws -> String? {
+        guard let raw = params["title"], !(raw is NSNull) else { return nil }
+        guard let s = raw as? String else {
+            throw DAppConnectError.invalidParams("title must be a string")
+        }
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return String(String.UnicodeScalarView(s.unicodeScalars.prefix(maxShareTitleChars)))
+    }
+
+    fileprivate struct ShareProviderTimeoutError: Error {}
+
+    /// MainActor-safe wall-clock timeout around a host share/save call (Kotlin `withTimeout` parity).
+    private func runShareProvider(
+        timeoutNs: UInt64,
+        operation: @escaping @MainActor () async throws -> Void
+    ) async throws {
+        final class Once: @unchecked Sendable {
+            private let lock = NSLock()
+            private var finished = false
+
+            func run(_ body: () -> Void) {
+                lock.lock()
+                defer { lock.unlock() }
+                guard !finished else { return }
+                finished = true
+                body()
+            }
+        }
+        let once = Once()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let work = Task { @MainActor in
+                do {
+                    try await operation()
+                    once.run { continuation.resume() }
+                } catch {
+                    once.run { continuation.resume(throwing: error) }
+                }
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: timeoutNs)
+                once.run {
+                    work.cancel()
+                    continuation.resume(throwing: ShareProviderTimeoutError())
+                }
+            }
         }
     }
 
