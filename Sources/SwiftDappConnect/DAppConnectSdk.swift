@@ -55,7 +55,8 @@ public enum DAppConnectSdk {
         nftProvider: (any NftProvider)? = nil,
         didSDK: (any DidSDK)? = nil,
         didCredentialConfirm: DidCredentialConfirmCallback? = nil,
-        didDocumentMutationListener: DidDocumentMutationListener? = nil
+        didDocumentMutationListener: DidDocumentMutationListener? = nil,
+        shareProvider: (any ShareProvider)? = nil
     ) -> WebAppInterface {
         let interface = WebAppInterface(
             ethMiddleware: ethMiddleware,
@@ -65,7 +66,8 @@ public enum DAppConnectSdk {
             nftProvider: nftProvider,
             didSDK: didSDK,
             didCredentialConfirm: didCredentialConfirm,
-            didDocumentMutationListener: didDocumentMutationListener
+            didDocumentMutationListener: didDocumentMutationListener,
+            shareProvider: shareProvider
         )
         interface.attach(to: webView)
         return interface

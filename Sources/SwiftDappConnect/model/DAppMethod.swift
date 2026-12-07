@@ -44,6 +44,10 @@ public enum DAppMethod: String, Sendable, CaseIterable {
     case ipfsPersonalSign = "ipfs_personalSign"
     case ipfsGetPublicKey = "ipfs_getPublicKey"
 
+    // Image share / save to album (host capability)
+    case ccdaoShareImage = "ccdao_shareImage"
+    case ccdaoSaveImage = "ccdao_saveImage"
+
     /// Common
     case web3ClientVersion = "web3_clientVersion"
 

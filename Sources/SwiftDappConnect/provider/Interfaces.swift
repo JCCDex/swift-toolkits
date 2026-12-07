@@ -68,3 +68,16 @@ public protocol NftProvider: Sendable {
     func evmNfts(address: String, chainIdHex: String, whiteList: JsonArrayParams?) async throws -> EvmNftResult
     func swtcNfts(address: String) async throws -> SwtcNftResult
 }
+
+// ── 图片分享 / 保存（可选） ──
+
+/// `ccdao_shareImage` / `ccdao_saveImage` 的宿主能力(与 Kotlin `ShareProvider` 对齐)。
+///
+/// 实现需要 UIKit / Photos,故固定在主 actor。失败时抛 `DAppConnectError.shareNotConfigured` /
+/// `.shareAppNotInstalled` / `.sharePermissionDenied` / `.shareFailed`;用户取消抛 `.userRejected`。
+/// 未注入 provider 时桥方法一律回 `NOT_CONFIGURED`(32010)。
+@MainActor
+public protocol ShareProvider {
+    func shareImage(channel: ShareChannel, image: Data, title: String?, origin: String) async throws
+    func saveImage(_ image: Data, origin: String) async throws
+}

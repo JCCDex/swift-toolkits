@@ -83,13 +83,28 @@ Sources/SwiftDappConnect/
 | Provider | `AccountProvider` / `SecretProvider` / `NodeProvider` / `ChainProvider` / `NftProvider` |
 | 缓存 | `CachingSecretProvider`（5s 批次窗口 / 20s 上限 / clearCache） |
 
+## 图片分享 / 保存相册（`ccdao_shareImage` / `ccdao_saveImage`）
+
+与 Kotlin `dapp-connect` §2.6 对齐：DApp 经桥调用宿主分享与保存相册；SDK 只做协议、参数校验与错误码，平台能力由宿主实现 `ShareProvider` 并经 `DappWebViewHostConfig.shareProvider`（或构造 `WebAppInterface` 时注入）提供。
+
+| 方法 | 参数 | 结果 |
+| --- | --- | --- |
+| `ccdao_shareImage` | `[{ channel: "wechat" \| "qq", image: base64 或 dataURL, title?: string }]` | `{ ok: true }` |
+| `ccdao_saveImage` | `[{ image: base64 或 dataURL }]` | `{ ok: true }` |
+
+- `image`：仅 PNG / JPEG；**标准带 padding 的 base64**（或 `data:image/(png|jpeg);base64,`）；解码后 ≤ 8 MiB；按 PNG IHDR / JPEG SOF 在完整位图解码前校验单边 ≤ 8192 px、宽×高 ≤ 32M px。
+- `title` 按 Unicode scalar 截断到 64；`channel` / `image` / `title` 必须是 JSON 字符串（`title` 若出现且非字符串 → `-32602`）。
+- 错误码：`-32602` 参数非法；`-32600` 整包过大；`32010` 未注入 `ShareProvider`；`32011` 目标 App 未安装；`32012` 相册权限被拒；`32013` 其他失败（含宿主分享超时）；`4001` 用户取消。
+- 整包 `postMessage` 超过约 12 MiB：不做完整解析；前 4 KiB 能 peel 出 `network` + UUID `nonce`（不用 numeric `id`）时回 `-32600`。
+- 宿主 `ShareProvider` 约 **125 s** 超时 → `32013`；provider JS 请求超时同为 **125 s**，对齐 DApp 分享 120 s。
+
 ## Notes
 
 - **配置必填**：所有 Provider 与 `WalletSigning` / `DidSDK` 均由宿主注入，模块不依赖具体钱包实现（`SwiftVault` 可作 `SecretProvider` 后端）。
 - **主线程约束**：`WebAppInterface` 与中间件标记 `@MainActor`；消息回传统一经 `evaluateJavaScript` 调 `window._ccdaoSettle(nonce, payload, token)`。
 - **错误码**：`userRejected→4001`、`chainNotSupported→4902`、通用错误 `-1`。
 - **安全**：仅接受主 frame 消息且 origin 按消息从 `frameInfo.securityOrigin` 推导（M-05 / H1）；native → JS 回传（响应与状态推送）校验 `interface.responseToken`，入口函数冻结、状态收进闭包，页面 JS 无法伪造（M1/M2）；原生内部取密钥用 `WebOrigin.walletInternal`（M-18）。
-- **对 Kotlin 的显式改进**：provider JS 的 `requestQueue` 增加 60s 超时兜底并防止 timer 泄漏；bridge 不可用统一回 `{code:-1,message}`。
+- **对 Kotlin 的显式改进**：provider JS 的 `requestQueue` 增加超时兜底（现 125 s）并防止 timer 泄漏；bridge 不可用统一回 `{code:-1,message}`。
 
 ## Design Docs
 
